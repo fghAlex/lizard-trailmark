@@ -1,0 +1,18 @@
+# Paths are resolved relative to this configuration file.
+entities_file: example.yaml
+repository_path: ../postgres
+
+analysis:
+  scope: direct
+  work_dir: work
+  output: results/report.yaml
+  summary_output: results/summary-report.yaml
+  ccn_threshold: 10
+  console: true
+
+# Tool paths normally do not need to be specified. Optional overrides:
+# tools:
+#   trailmark_python: /path/to/trailmark/.venv/bin/python
+#   trailmark_src: /path/to/trailmark/src
+#   lizard_dir: /path/to/LIZARD
+#   grammar_site_packages: /path/to/site-packages
