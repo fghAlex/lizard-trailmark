@@ -7,6 +7,8 @@ analysis:
   work_dir: work
   output: results/report.yaml
   summary_output: results/summary-report.yaml
+  entities_output: results/example.yaml
+  call_graph_output: results/call-graph.json
   ccn_threshold: 10
   console: true
 

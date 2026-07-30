@@ -4,13 +4,22 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from language_support import LANGUAGE_EXTENSIONS, extensions_for
+
+
+def signature_parameters(function: Any) -> str:
+    """Return the typed parameter list from Lizard's one-line signature."""
+    long_name = " ".join(str(function.long_name).split())
+    opening = long_name.find("(")
+    closing = long_name.rfind(")")
+    if opening >= 0 and closing > opening:
+        return long_name[opening + 1 : closing].strip()
+    return " , ".join(str(parameter).strip() for parameter in function.parameters)
 
 
 def parse_args() -> argparse.Namespace:
@@ -22,63 +31,21 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def metrics(function: Any) -> dict[str, Any]:
+def metrics(function: Any, source: Path) -> dict[str, Any]:
     return {
-        "name": function.name,
-        "long_name": function.long_name,
-        "file": str(Path(function.filename).resolve()),
+        "method_name": function.name,
+        "parameters": signature_parameters(function),
+        "source_file_name": Path(function.filename).resolve().relative_to(source).as_posix(),
+        "parameter_count": function.parameter_count,
         "start_line": function.start_line,
         "end_line": function.end_line,
         "length": function.length,
         "nloc": function.nloc,
         "ccn": function.cyclomatic_complexity,
         "token_count": function.token_count,
-        "parameter_count": function.parameter_count,
-        "parameters": function.parameters,
         "max_nesting_depth": function.max_nesting_depth,
-        "fan_in": function.fan_in,
-        "fan_out": function.fan_out,
-        "general_fan_out": function.general_fan_out,
         "language": function.analysis_language,
     }
-
-
-def calculate_project_fan_metrics(file_infos: list[Any]) -> None:
-    """Calculate IO-extension metrics once, without its quadratic file loop.
-
-    The bundled IO extension repeatedly revisits all prior functions after
-    every file. Lizard's IO tokenizer is still used; only aggregation is
-    replaced by a two-pass project-wide calculation.
-    """
-    functions = [function for info in file_infos for function in info.function_list]
-    names_by_file: dict[str, set[str]] = defaultdict(set)
-    functions_by_name: dict[tuple[str, str], list[Any]] = defaultdict(list)
-    for function in functions:
-        names_by_file[str(Path(function.filename).resolve())].add(function.unqualified_name)
-        functions_by_name[(function.analysis_language, function.unqualified_name)].append(function)
-
-    structures = {
-        "if", "else", "elif", "for", "foreach", "while", "do", "try",
-        "catch", "switch", "finally", "except", "with",
-    }
-    punctuations = {"(", ")", "{", "}"}
-    for function in functions:
-        tokens = getattr(function, "tokens", [])
-        counts = Counter(tokens)
-        local_names = names_by_file[str(Path(function.filename).resolve())]
-        function.fan_out = sum(counts[name] for name in local_names)
-        bracket_indices = [index for index, token in enumerate(tokens) if token == "("]
-        function.general_fan_out = sum(
-            1
-            for index in bracket_indices[1:]
-            if index > 0 and tokens[index - 1] not in structures | punctuations
-        )
-        for called_name, count in counts.items():
-            definitions = functions_by_name.get((function.analysis_language, called_name), [])
-            # A bare name cannot reliably distinguish multiple static/global
-            # definitions. Count only unambiguous project-wide matches.
-            if len(definitions) == 1:
-                definitions[0].fan_in += count
 
 
 def main() -> int:
@@ -107,7 +74,7 @@ def main() -> int:
         and ".git" not in path.parts
     )
     print(f"Lizard: analyzing the complete repository ({len(files)} files)", file=sys.stderr)
-    extensions = lizard.get_extensions(["ND", "IO"])
+    extensions = lizard.get_extensions(["ND"])
     analyzer = lizard.FileAnalyzer(extensions)
     # Do not call analyze_files(): its IO cross_file_process revisits every
     # previously parsed function for every new file (quadratic on large repos).
@@ -121,9 +88,18 @@ def main() -> int:
         language = extension_language[Path(info.filename).suffix.lower()]
         for function in info.function_list:
             function.analysis_language = language
-    calculate_project_fan_metrics(file_infos)
-    functions = [metrics(function) for info in file_infos for function in info.function_list]
-    functions.sort(key=lambda item: (item["file"], item["start_line"], item["name"]))
+    functions = [
+        metrics(function, source)
+        for info in file_infos
+        for function in info.function_list
+    ]
+    functions.sort(
+        key=lambda item: (
+            item["source_file_name"],
+            item["start_line"],
+            item["method_name"],
+        )
+    )
     payload = {
         "tool": "lizard",
         "version": lizard_version,
@@ -131,7 +107,6 @@ def main() -> int:
         "languages": sorted(languages),
         "files_analyzed": len(files),
         "functions_analyzed": len(functions),
-        "fan_metrics": "project-wide two-pass aggregation of Lizard IO tokens",
         "functions": functions,
     }
     output.parent.mkdir(parents=True, exist_ok=True)

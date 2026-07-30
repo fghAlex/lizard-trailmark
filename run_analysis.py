@@ -65,6 +65,9 @@ def entities_from(document: dict[str, Any]) -> list[dict[str, Any]]:
                 f"attack_surface_entities[{index}] for Go requires pkg and receiver_type"
             )
         item = dict(entity)
+        if "parameters" not in item and "parametrs" in item:
+            item["parameters"] = item["parametrs"]
+        item.pop("parametrs", None)
         item["_entity_index"] = index
         item["_normalized_language"] = language
         normalized.append(item)
@@ -119,6 +122,12 @@ def main() -> int:
     summary_output = path_from(
         base, str(analysis.get("summary_output", "results/summary-report.yaml"))
     )
+    entities_output = path_from(
+        base, str(analysis.get("entities_output", output.parent / entities_path.name))
+    )
+    call_graph_output = path_from(
+        base, str(analysis.get("call_graph_output", output.parent / "call-graph.json"))
+    )
     work_dir = path_from(base, str(analysis.get("work_dir", "work")))
     ccn_threshold = analysis.get("ccn_threshold", 10)
     if not isinstance(ccn_threshold, int) or isinstance(ccn_threshold, bool):
@@ -153,8 +162,8 @@ def main() -> int:
     entities_json = work_dir / "entities.json"
     entities_json.write_text(json.dumps(entities, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Lizard intentionally runs first and sees the complete repository. Its
-    # fan-in/fan-out metrics therefore operate with project-wide context.
+    # Lizard intentionally runs first and sees the complete repository so one
+    # project-wide metric index can be reused for every configured target.
     lizard_status = run(
         [
             sys.executable,
@@ -241,6 +250,10 @@ def main() -> int:
         str(output),
         "--summary-output",
         str(summary_output),
+        "--entities-output",
+        str(entities_output),
+        "--call-graph-output",
+        str(call_graph_output),
         "--ccn-threshold",
         str(ccn_threshold),
     ]

@@ -20,6 +20,8 @@ analysis:
   work_dir: work
   output: results/report.yaml
   summary_output: results/summary-report.yaml
+  entities_output: results/example.yaml
+  call_graph_output: results/call-graph.json
   ccn_threshold: 10
   console: true
 ```
@@ -50,12 +52,12 @@ analysis:
 attack_surface_entities:
   - source_file_name: src/first.c
     method_name: first_function
-    parametrs: ''
+    parameters: ''
     source_coordinates: []
     language: C/C++
   - source_file_name: src/second.c
     method_name: second_function
-    parametrs: ''
+    parameters: ''
     source_coordinates: []
     language: C/C++
 ```
@@ -71,7 +73,7 @@ attack_surface_entities:
 ```yaml
 - source_file_name: src/query.c
   method_name: execute_query
-  parametrs: const char *query
+  parameters: const char *query
   source_coordinates:
     - start: 100
       end: 180
@@ -86,7 +88,7 @@ attack_surface_entities:
 - source_file_name: src/Parser.cpp
   container_name: Parser
   method_name: parse
-  parametrs: const std::string &input
+  parameters: const std::string &input
   source_coordinates: []
   language: C++
 ```
@@ -97,7 +99,7 @@ Objective-C принимает selector непосредственно в `metho
 - source_file_name: src/Handler.m
   container_name: Handler
   method_name: 'doThing:withValue:'
-  parametrs: 'id thing, int value'
+  parameters: 'id thing, int value'
   source_coordinates: []
   language: Objective-C
 ```
@@ -109,7 +111,7 @@ Go использует `pkg + receiver_type + method_name`:
   pkg: server
   receiver_type: Server
   method_name: Start
-  parametrs: context.Context
+  parameters: context.Context
   source_coordinates: []
   language: Go
 ```
@@ -122,6 +124,14 @@ Go использует `pkg + receiver_type + method_name`:
 Разрешение цели выполняется последовательно по языку, файлу, контейнеру или Go
 receiver, имени, координатам и количеству параметров. Пустые необязательные поля
 не участвуют в фильтрации.
+
+Для `source_file_name` сначала проверяется точное совпадение. Если оно
+отсутствует, среди методов с нужным именем выбирается файл с максимальным
+совпадающим суффиксом пути. Это позволяет сопоставить `src/query.c` с
+`nested-repository/src/query.c`, когда переданный `repository_path` содержит
+несколько вложенных репозиториев. Выбор выводится в stderr с тегом `[ALERT]`.
+Fallback не применяется, если не совпадает даже последний компонент — имя
+файла.
 
 Исходное дерево разбирается Trailmark один раз для каждой языковой группы. Все промежуточные файлы
 сохраняются в локальном каталоге `analysis.work_dir` и остаются доступными после
@@ -140,19 +150,15 @@ work/
 ```
 
 Итоговые отчёты сохраняются в `results/` согласно `analysis.output` и
-`analysis.summary_output`. Все эти пути относительны к `config.yaml`, поэтому
-в конфигурации по умолчанию и рабочие файлы, и результаты находятся внутри
-`trailmark-lizard-analysis`.
+`analysis.summary_output`. JSON-граф сохраняется согласно
+`analysis.call_graph_output`. Все эти пути относительны к `config.yaml`,
+поэтому в конфигурации по умолчанию и рабочие файлы, и результаты находятся
+внутри `trailmark-lizard-analysis`.
 
 Lizard запускается первым и один раз обрабатывает файлы языков из entities.
 Полный индекс используется всеми целями текущего запуска. CCN, NLOC, токены,
-параметры и nesting depth рассчитываются Lizard непосредственно.
-
-Встроенный `IO.cross_file_process` Lizard повторно обходит накопленные функции
-после каждого файла и плохо масштабируется на большие репозитории. Скрипт
-использует те же IO-токены Lizard, но агрегирует fan-in/fan-out за два глобальных
-прохода. Вызов по имени засчитывается в fan-in только при единственном
-определении этого имени в проекте; неоднозначные C-имена не угадываются.
+параметры и nesting depth рассчитываются Lizard непосредственно. Fan-in и
+fan-out не рассчитываются.
 
 Общий `report.yaml` содержит:
 
@@ -162,21 +168,59 @@ Lizard запускается первым и один раз обрабатыв
 - метрики callees, unresolved proxy и несовпадения Trailmark/Lizard;
 - общую статистику успешных и неуспешных целей.
 
+Во всех сгенерированных отчётах имя функции записывается в `method_name`.
+Поле `parameters` содержит типы и имена аргументов в одной строке, например:
+
+```yaml
+method_name: PostgresMain
+parameters: const char * dbname , const char * username
+source_file_name: src/backend/tcop/postgres.c
+parameter_count: 2
+```
+
+`source_file_name` всегда указывается относительно корня анализируемого
+репозитория и использует `/` как разделитель каталогов. Поле
+`parameter_count` располагается непосредственно после `source_file_name`.
+
+Поле `target` содержит только `method_name`; полные метрики находятся в
+`functions`. Дополнительно создаётся `results/example.yaml`: это копия входного
+entities-файла с полем `ccn` у каждой attack-surface entity.
+
+Основные `report.yaml` и `summary-report.yaml` не содержат внутренних полей
+Trailmark. Полные диагностические версии сохраняются рядом как
+`report-debug.yaml` и `summary-report-debug.yaml`.
+
+Отдельный `call-graph.json` содержит массив корневых target-функций. Каждый
+узел имеет только два поля: `method_name` и `calls`. Вложенный объект означает,
+что его функцию вызвал родительский объект. Каждый отдельный call site
+записывается отдельным объектом, в том числе повторный вызов той же функции.
+JSON всегда содержит всё достижимое дерево независимо от `analysis.scope`.
+Этот параметр управляет только плоским набором функций с метриками в YAML.
+Каждый достижимый метод раскрывается один раз. Повторный call site или
+рекурсивная связь сохраняется отдельным объектом с пустым `calls`, поэтому
+общие подграфы не размножаются комбинаторно.
+
 В секции `tools` общего отчёта записано число языковых запусков Trailmark,
 перечень языков, `runs: 1` для Lizard, а также количество файлов и функций в
 полном Lizard-индексе.
 
 ## Сводка по CCN
 
-Кроме подробного `results/report.yaml` создаётся сводный файл из
-`analysis.summary_output`. В него попадают уникальные target/callee-функции из
-результатов всех entities, для которых выполняется строгое условие:
+Кроме подробного `results/report.yaml` сводка создаётся в трёх публичных
+форматах:
+
+- `summary-report.yaml`;
+- `summary-report.csv`;
+- `summary-report.html` — автономная обзорная страница в стиле JaCoCo.
+
+В них попадают уникальные target/callee-функции из результатов всех entities,
+для которых выполняется строгое условие:
 
 ```text
 CCN > analysis.ccn_threshold
 ```
 
 При `ccn_threshold: 10` функция с CCN 10 не включается, а функция с CCN 11
-включается. Если одна функция достижима из нескольких entities, она присутствует
-в сводке один раз; поля `entity_indices`, `roles` и `trailmark_ids` показывают,
-из каких результатов она была получена.
+включается. Если одна функция достижима из нескольких entities, она
+присутствует в публичной сводке один раз. Поля `entity_indices`, `roles`,
+`trailmark_ids`, `trailmark_id` и `trailmark_ccn` доступны только в debug YAML.
